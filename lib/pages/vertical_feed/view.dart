@@ -481,6 +481,40 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                                 size: 22,
                               ),
                             ),
+                            if (controller.isShowOnlineTotal)
+                              Padding(
+                                padding: const EdgeInsets.only(left: 2),
+                                child: Obx(() {
+                                  final total = controller.onlineTotal.value;
+                                  if (total.isEmpty || total == '0') {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.people_outlined,
+                                        color: Colors.white,
+                                        size: 14,
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        '$total人正在看',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          shadows: [
+                                            Shadow(
+                                              color: Colors.black54,
+                                              blurRadius: 3,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                  );
+                                }),
+                              ),
                             if (controller.isUpMode)
                               Expanded(
                                 child: Center(
@@ -1911,14 +1945,46 @@ class _VideoPageState extends State<_VideoPage> {
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              Text(
-                                widget.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: compact ? 13 : 15,
-                                ),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    widget.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: compact ? 13 : 15,
+                                    ),
+                                  ),
+                                  Obx(() {
+                                    final _ = _meta.statsVersion.value;
+                                    final view = _meta.viewCount;
+                                    if (view <= 0) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.play_arrow_rounded,
+                                          color: Colors.white,
+                                          size: compact ? 14 : 15,
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Text(
+                                          '${controller.formatCount(view)}播放',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: compact ? 12 : 13,
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  }),
+                                ],
                               ),
                             ],
                           );
@@ -2001,7 +2067,11 @@ class _VideoPageState extends State<_VideoPage> {
                             controller.ready.value &&
                             pool.activeBvid.value == bvid &&
                             !pool.isPlaying.value;
-                        if (!paused) return const SizedBox.shrink();
+                        // 沉浸模式用进度条上方的播放/暂停行，不再显示中间的大图标；
+                        // 退出沉浸模式后仍按原来的暂停态显示大图标。
+                        if (!paused || _immersive) {
+                          return const SizedBox.shrink();
+                        }
                         return Align(
                           alignment: Alignment.topCenter,
                           child: AnimatedContainer(
@@ -2017,6 +2087,7 @@ class _VideoPageState extends State<_VideoPage> {
                                     'assets/images/vertical_pause.webp',
                                     width: 96,
                                     height: 98,
+                                    fit: BoxFit.contain,
                                     filterQuality: FilterQuality.medium,
                                   ),
                                   const SizedBox(height: 8),
@@ -2115,6 +2186,64 @@ class _VideoPageState extends State<_VideoPage> {
                               ],
                             ),
                           ),
+                        ),
+                      if (_immersive && !_seeking)
+                        Positioned(
+                          left: 18,
+                          bottom: progressSliderBottom +
+                              _feedProgressBarHeight +
+                              2,
+                          child: Obx(() {
+                            final pool = controller.playerPool;
+                            final bvid = _meta.bvid;
+                            if (controller.currentIndex.value != widget.index ||
+                                !controller.ready.value ||
+                                pool.activeBvid.value != bvid) {
+                              return const SizedBox.shrink();
+                            }
+                            final duration = controller.currentDurationSec();
+                            if (duration <= 0) {
+                              return const SizedBox.shrink();
+                            }
+                            return Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => unawaited(
+                                    controller.togglePlayPause(),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 4,
+                                    ),
+                                    child: Image.asset(
+                                      pool.isPlaying.value
+                                          ? 'assets/images/vertical_pause_small.png'
+                                          : 'assets/images/vertical_play_small.png',
+                                      height: 22,
+                                      filterQuality: FilterQuality.medium,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '${_formatPauseTime(pool.positionSec.value)} / ${_formatPauseTime(duration)}',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: compact ? 12 : 13,
+                                    fontWeight: FontWeight.w600,
+                                    shadows: const [
+                                      Shadow(
+                                        color: Colors.black54,
+                                        blurRadius: 4,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            );
+                          }),
                         ),
                       Positioned(
                         key: const ValueKey('vertical-feed-progress'),

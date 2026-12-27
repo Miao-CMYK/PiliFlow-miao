@@ -22,6 +22,7 @@ class FeedVideoMeta {
   int coinCount = 0;
   int favCount = 0;
   int shareCount = 0;
+  int viewCount = 0;
 
   String ownerFace = '';
   int ownerFans = 0;

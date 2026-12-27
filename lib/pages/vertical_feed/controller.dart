@@ -60,6 +60,9 @@ class VerticalFeedController extends GetxController
   final videos = <RcmdVideoItemAppModel>[].obs;
   final currentIndex = 0.obs;
   final ready = false.obs;
+  /// 当前视频同时在看人数，只在“观看人数”设置打开时请求和展示。
+  final bool isShowOnlineTotal = Pref.enableOnlineTotal;
+  final onlineTotal = ''.obs;
 
   /// 竖屏专用进度预览（不要用详情页单例的 videoShot，否则会串）
   LoadingState<VideoShotData>? feedVideoShot;
@@ -167,6 +170,9 @@ class VerticalFeedController extends GetxController
   int? _pendingPageIndex;
   bool _disposed = false;
   bool _handlingCompletion = false;
+  Timer? _onlineTimer;
+  int _onlineLoadToken = 0;
+  String? _onlineBvid;
 
   Worker? _audioPlayWorker;
   Worker? _audioBufferWorker;
@@ -246,6 +252,47 @@ class VerticalFeedController extends GetxController
 
   String formatCount(num n) => NumUtils.numFormat(n);
 
+  /// 当前条目变化时先清掉旧视频的观看人数，再请求新视频的数值。
+  void _onCurrentVideoChanged() {
+    final item = currentItem;
+    final bvid = item?.bvid;
+    _onlineLoadToken++;
+    if (_onlineBvid != bvid) {
+      _onlineBvid = bvid;
+      onlineTotal.value = '';
+    }
+    _refreshOnlineTotal();
+  }
+
+  void _refreshOnlineTotal() {
+    if (_disposed || !isShowOnlineTotal) return;
+    final item = currentItem;
+    final bvid = item?.bvid;
+    final cid = item?.cid;
+    if (item == null ||
+        bvid == null ||
+        bvid.isEmpty ||
+        cid == null) {
+      return;
+    }
+    final token = ++_onlineLoadToken;
+    _onlineBvid = bvid;
+    unawaited(() async {
+      try {
+        final res = await VideoHttp.onlineTotal(
+          aid: item.aid,
+          bvid: bvid,
+          cid: cid,
+        );
+        if (_disposed || token != _onlineLoadToken) return;
+        if (currentItem?.bvid != bvid) return;
+        if (res case Success(:final response)) {
+          onlineTotal.value = response;
+        }
+      } catch (_) {}
+    }());
+  }
+
   /// 从详情页带入的初始进度（毫秒）
   int? _initialProgressMs;
 
@@ -308,6 +355,12 @@ class VerticalFeedController extends GetxController
   FeedVideoMeta _ensureMetaForItem(RcmdVideoItemAppModel item) {
     final meta = metaForBvid(item.bvid);
     var ownerChanged = false;
+    var statsChanged = false;
+    final view = item.stat.view;
+    if (view != null && view > 0 && meta.viewCount != view) {
+      meta.viewCount = view;
+      statsChanged = true;
+    }
     final owner = item.owner;
     final name = owner.name;
     if (meta.ownerName.isEmpty && name != null && name.isNotEmpty) {
@@ -359,6 +412,7 @@ class VerticalFeedController extends GetxController
       }
     }
     if (ownerChanged) meta.touchOwner();
+    if (statsChanged) meta.touchStats();
     return meta;
   }
 
@@ -423,6 +477,11 @@ class VerticalFeedController extends GetxController
       (_) => _syncAudioPlayback(),
     );
     attachAudioService();
+    if (isShowOnlineTotal) {
+      _onlineTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+        _refreshOnlineTotal();
+      });
+    }
 
     final args = Get.arguments;
     if (args is Map) {
@@ -567,6 +626,7 @@ class VerticalFeedController extends GetxController
     if (_upMid != null) {
       videos.clear();
       currentIndex.value = 0;
+      _onCurrentVideoChanged();
       ready.value = false;
       error.value = null;
       _upInitialized = false;
@@ -579,6 +639,7 @@ class VerticalFeedController extends GetxController
     }
     videos.clear();
     currentIndex.value = 0;
+    _onCurrentVideoChanged();
     _freshIdx = 0;
     ready.value = false;
     error.value = null;
@@ -827,6 +888,7 @@ class VerticalFeedController extends GetxController
     _swipeHintIndex = -1;
 
     currentIndex.value = index;
+    _onCurrentVideoChanged();
     // 切条立刻清掉旧进度展示，防止串到上一条/详情页
     if (playerPool.activeBvid.value != videos[index].bvid) {
       playerPool.positionSec.value = 0;
@@ -1262,11 +1324,13 @@ class VerticalFeedController extends GetxController
           final coin = (s.coin ?? 0).toInt();
           final fav = (s.favorite ?? 0).toInt();
           final share = (s.share ?? 0).toInt();
+          final view = (s.view ?? 0).toInt();
           if (meta.likeCount != like ||
               meta.replyCount != reply ||
               meta.coinCount != coin ||
               meta.favCount != fav ||
-              meta.shareCount != share) {
+              meta.shareCount != share ||
+              (view > 0 && meta.viewCount != view)) {
             statsChanged = true;
           }
           meta.likeCount = like;
@@ -1274,6 +1338,7 @@ class VerticalFeedController extends GetxController
           meta.coinCount = coin;
           meta.favCount = fav;
           meta.shareCount = share;
+          if (view > 0) meta.viewCount = view;
         }
         var ownerChanged = false;
         final owner = response.owner;
@@ -1787,6 +1852,9 @@ class VerticalFeedController extends GetxController
     if (_disposed) return;
     _disposed = true;
     _pendingPageIndex = null;
+    _onlineTimer?.cancel();
+    _onlineTimer = null;
+    _onlineLoadToken++;
     _audioPlayWorker?.dispose();
     _audioBufferWorker?.dispose();
     _perfBufferWorker?.dispose();
