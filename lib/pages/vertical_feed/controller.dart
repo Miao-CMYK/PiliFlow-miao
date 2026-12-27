@@ -1,17 +1,24 @@
 import 'dart:async';
+import 'dart:convert' show jsonDecode, utf8;
+import 'dart:io' show File;
 
 import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/member.dart';
+import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/http/video.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/member/archive_order_type_app.dart';
 import 'package:PiliPlus/models/common/member/contribute_type.dart';
+import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/models_new/space/space_archive/item.dart';
+import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/pages/common/common_controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_fav_adapter.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_menu.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_meta.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_perf.dart';
 import 'package:PiliPlus/pages/vertical_feed/player_pool.dart';
@@ -24,17 +31,25 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/device_perf.dart';
 import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/num_utils.dart';
+import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
+import 'package:canvas_danmaku/canvas_danmaku.dart';
+import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/material.dart'
+    show Colors, EdgeInsets, FontWeight, Paint, PaintingStyle, TextStyle;
 import 'package:flutter/widgets.dart'
     show
         AppLifecycleState,
+        BuildContext,
         ScrollController,
         WidgetsBinding,
         WidgetsBindingObserver;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
+import 'package:media_kit/media_kit.dart' show SubtitleTrack;
 import 'package:media_kit_video/media_kit_video.dart';
 
 enum VerticalFeedPlayMode {
@@ -81,6 +96,7 @@ class VerticalFeedController extends GetxController
   final coining = false.obs;
   final faved = false.obs;
   final faving = false.obs;
+  final laterLoading = false.obs;
   final disliked = false.obs;
   final followed = false.obs;
   final following = false.obs;
@@ -132,6 +148,21 @@ class VerticalFeedController extends GetxController
 
   static const _playModeKey = 'verticalFeedPlayMode';
 
+  /// 播放设置面板中 8 个功能项的显示顺序（仅作用于竖屏 Feed）。
+  late final RxList<VerticalFeedMenuItem> menuOrder =
+      RxList<VerticalFeedMenuItem>(loadVerticalFeedMenuOrder());
+
+  void updateMenuOrder(List<VerticalFeedMenuItem> order) {
+    final normalized = normalizeVerticalFeedMenuOrder(order);
+    menuOrder.assignAll(normalized);
+    saveVerticalFeedMenuOrder(normalized);
+  }
+
+  void resetMenuOrder() {
+    resetVerticalFeedMenuOrder();
+    menuOrder.assignAll(defaultVerticalFeedMenuOrder);
+  }
+
   int _readPlayModeIndex() {
     try {
       return GStorage.setting.get(_playModeKey, defaultValue: 0) as int;
@@ -148,6 +179,8 @@ class VerticalFeedController extends GetxController
   final Map<int, ({String face, int fans, String name})> _ownerCache = {};
 
   int? _defaultFavFolderId;
+  FeedFavAdapter? _favAdapter;
+  FeedVideoMeta? _favPanelMeta;
 
   @override
   final ScrollController scrollController = ScrollController();
@@ -167,6 +200,31 @@ class VerticalFeedController extends GetxController
   /// 竖屏设置面板与切页恢复读取的目标倍速。
   double get playbackSpeed =>
       _targetPlaybackSpeed.value ?? player.playbackSpeed;
+
+  // ===== 竖屏局部弹幕设置（只作用于当前竖屏弹幕控制器，不写回全局） =====
+  final RxDouble danmakuOpacity = Pref.danmakuOpacity.obs;
+  late double danmakuFontScale = Pref.danmakuFontScale;
+  late int danmakuFontWeight = Pref.danmakuFontWeight;
+  late double danmakuShowArea = Pref.danmakuShowArea;
+  late double danmakuDuration = Pref.danmakuDuration;
+  late double danmakuStaticDuration = Pref.danmakuStaticDuration;
+  late double danmakuStrokeWidth = Pref.danmakuStrokeWidth;
+  late double danmakuLineHeight = Pref.danmakuLineHeight;
+  late bool danmakuFixedV = Pref.danmakuFixedV;
+  late bool danmakuMassiveMode = Pref.danmakuMassiveMode;
+  late bool danmakuStatic2Scroll = Pref.danmakuStatic2Scroll;
+  late final Set<int> danmakuBlockTypes = {...Pref.danmakuBlockType};
+
+  // ===== 竖屏局部字幕样式（不写回全局 Pref.subtitle*） =====
+  late double subtitleFontScale = Pref.subtitleFontScale;
+  late int subtitlePaddingH = Pref.subtitlePaddingH;
+  late int subtitlePaddingB = Pref.subtitlePaddingB;
+  late double subtitleBgOpacity = Pref.subtitleBgOpacity;
+  late double subtitleStrokeWidth = Pref.subtitleStrokeWidth;
+  late int subtitleFontWeight = Pref.subtitleFontWeight;
+  late final Rx<SubtitleViewConfiguration> subtitleConfig =
+      _buildSubtitleConfig().obs;
+  final Map<String, _FeedLocalSubtitle> _localSubtitles = {};
 
   VideoController? get videoController => playerPool.activeVideoController;
 
@@ -961,7 +1019,7 @@ class VerticalFeedController extends GetxController
           avid: item.aid,
           bvid: bvid,
           cid: cid,
-          qn: Pref.defaultVideoQa,
+          qn: meta.qn ?? Pref.defaultVideoQa,
           tryLook: !Accounts.get(AccountType.video).isLogin && Pref.p1080,
           videoType: VideoType.ugc,
         );
@@ -969,6 +1027,7 @@ class VerticalFeedController extends GetxController
         if (_disposed || token != _loadToken) return;
 
         if (res case Success(:final response)) {
+          meta.supportFormats = response.supportFormats;
           final dash = response.dash;
           final video =
               dash?.video?.isNotEmpty == true ? dash!.video!.first : null;
@@ -1050,6 +1109,8 @@ class VerticalFeedController extends GetxController
         _failVideo(bvid, '播放器打开失败');
         return;
       }
+
+      unawaited(_applyLocalSubtitle(bvid));
 
       // 竖屏内调整过倍速时以竖屏目标为准，避免普通播放器的旧状态把新页覆盖回
       // 1.0×；尚未在竖屏内调整过时，首次进入沿用详情页/设置里的速度。
@@ -1588,15 +1649,17 @@ class VerticalFeedController extends GetxController
     int cid,
   ) async {
     try {
+      final meta = metaForBvid(bvid);
       final res = await VideoHttp.videoUrl(
         avid: item.aid,
         bvid: bvid,
         cid: cid,
-        qn: Pref.defaultVideoQa,
+        qn: meta.qn ?? Pref.defaultVideoQa,
         tryLook: !Accounts.get(AccountType.video).isLogin && Pref.p1080,
         videoType: VideoType.ugc,
       );
       if (res case Success(:final response)) {
+        meta.supportFormats = response.supportFormats;
         final dash = response.dash;
         final video =
             dash?.video?.isNotEmpty == true ? dash!.video!.first : null;
@@ -1617,6 +1680,180 @@ class VerticalFeedController extends GetxController
         );
       }
     } catch (_) {}
+  }
+
+  // ===== 竖屏局部弹幕 / 字幕 / 画质 / 缓存辅助 =====
+
+  DanmakuOption buildLocalDanmakuOption() {
+    final speed = playbackSpeed;
+    return DanmakuOption(
+      fontSize: 15 * danmakuFontScale,
+      fontWeight: danmakuFontWeight,
+      area: danmakuShowArea,
+      duration: danmakuDuration / speed,
+      staticDuration: danmakuStaticDuration / speed,
+      hideBottom: danmakuBlockTypes.contains(4),
+      hideScroll: danmakuBlockTypes.contains(2),
+      hideTop: danmakuBlockTypes.contains(5),
+      hideSpecial: danmakuBlockTypes.contains(7),
+      strokeWidth: danmakuStrokeWidth,
+      scrollFixedVelocity: danmakuFixedV,
+      massiveMode: danmakuMassiveMode,
+      static2Scroll: danmakuStatic2Scroll,
+      safeArea: true,
+      lineHeight: danmakuLineHeight,
+    );
+  }
+
+  /// 只更新当前竖屏弹幕控制器实例，不修改全局 DanmakuOptions。
+  void applyLocalDanmakuOption() {
+    final dm = player.danmakuController;
+    if (dm == null) return;
+    try {
+      dm.updateOption(buildLocalDanmakuOption());
+    } catch (_) {}
+  }
+
+  SubtitleViewConfiguration _buildSubtitleConfig() {
+    final style = TextStyle(
+      height: 1.5,
+      fontSize: 16 * subtitleFontScale,
+      letterSpacing: 0.1,
+      wordSpacing: 0.1,
+      color: Colors.white,
+      fontWeight: FontWeight.values[subtitleFontWeight],
+      backgroundColor: subtitleBgOpacity == 0
+          ? null
+          : Colors.black.withValues(alpha: subtitleBgOpacity),
+    );
+    return SubtitleViewConfiguration(
+      style: style,
+      strokeStyle: subtitleBgOpacity == 0
+          ? style.copyWith(
+              color: null,
+              background: null,
+              backgroundColor: null,
+              foreground: Paint()
+                ..color = Colors.black
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = subtitleStrokeWidth,
+            )
+          : null,
+      padding: EdgeInsets.only(
+        left: subtitlePaddingH.toDouble(),
+        right: subtitlePaddingH.toDouble(),
+        bottom: subtitlePaddingB.toDouble(),
+      ),
+      textScaleFactor: 1,
+    );
+  }
+
+  /// 更新竖屏局部字幕样式（不调用 putSubtitleSettings，不写全局）。
+  void updateSubtitleStyle() {
+    subtitleConfig.value = _buildSubtitleConfig();
+  }
+
+  String? localSubtitleName(String? bvid) {
+    if (bvid == null || bvid.isEmpty) return null;
+    return _localSubtitles[bvid]?.name;
+  }
+
+  Future<void> loadLocalSubtitle({
+    required String path,
+    required String fileName,
+  }) async {
+    final bvid = currentItem?.bvid;
+    if (bvid == null || bvid.isEmpty) {
+      SmartDialog.showToast('无法获取视频信息');
+      return;
+    }
+    try {
+      final ({bool isData, String id}) data;
+      if (SubtitleUtils.isJson(fileName)) {
+        final file = File(path);
+        final stream = file.openRead().transform(utf8.decoder);
+        final buffer = StringBuffer();
+        await for (final chunk in stream) {
+          buffer.write(chunk);
+        }
+        String sub = buffer.toString();
+        sub = await compute<List, String>(
+          SubtitleUtils.json2Vtt,
+          jsonDecode(sub)['body'],
+        );
+        data = (isData: true, id: sub);
+      } else {
+        data = (isData: false, id: path);
+      }
+      _localSubtitles[bvid] = _FeedLocalSubtitle(data: data, name: fileName);
+      await _applyLocalSubtitle(bvid);
+      if (_disposed) return;
+      metaForBvid(bvid).touchStats();
+      SmartDialog.showToast('字幕已加载');
+    } catch (e) {
+      SmartDialog.showToast('加载失败: $e');
+    }
+  }
+
+  Future<void> _applyLocalSubtitle(String bvid) async {
+    if (playerPool.activeBvid.value != bvid) return;
+    final poolPlayer = playerPool.activePlayer;
+    if (poolPlayer == null) return;
+    final sub = _localSubtitles[bvid];
+    try {
+      if (sub == null) {
+        await poolPlayer.setSubtitleTrack(SubtitleTrack.no());
+      } else {
+        final data = sub.data;
+        final uri = data.isData ? 'memory://${data.id}' : data.id;
+        await poolPlayer.setSubtitleTrack(
+          SubtitleTrack(uri, sub.name, 'local', uri: true),
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// 只为当前视频切换画质：记录当前 bvid 的 qn，清掉该视频 URL 缓存后重新取流激活。
+  Future<void> switchQuality(int qn) async {
+    final item = currentItem;
+    final bvid = item?.bvid;
+    final cid = item?.cid;
+    if (item == null || bvid == null || bvid.isEmpty || cid == null) {
+      SmartDialog.showToast('无法获取视频信息');
+      return;
+    }
+    final meta = _ensureMetaForItem(item);
+    final currentQn = meta.qn ?? Pref.defaultVideoQa;
+    if (currentQn == qn) return;
+    final positionMs = playerPool.activePosition.inMilliseconds;
+    final wasPlaying = playerPool.isPlaying.value;
+    meta.qn = qn;
+    meta.touchStats();
+    _urlCache.remove(bvid);
+    _urlFutures.remove(bvid);
+    if (positionMs > 0) {
+      _initialProgressMs = positionMs;
+    }
+    await playIndex(currentIndex.value);
+    if (_disposed) return;
+    if (!wasPlaying) {
+      await playerPool.pause();
+    }
+    if (videoError.value == null) {
+      SmartDialog.showToast('画质已切换为 ${VideoQuality.fromCode(qn).desc}');
+    }
+  }
+
+  Future<VideoDetailData?> fetchVideoDetailForDownload() async {
+    final bvid = currentItem?.bvid;
+    if (bvid == null || bvid.isEmpty) return null;
+    try {
+      final res = await VideoHttp.videoIntro(bvid: bvid);
+      if (res case Success(:final response)) {
+        return response;
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> toggleLike() async {
@@ -1763,6 +2000,76 @@ class VerticalFeedController extends GetxController
     }
   }
 
+  Future<void> toggleLater() async {
+    if (laterLoading.value) return;
+    if (!isLogin) {
+      SmartDialog.showToast('请先登录');
+      return;
+    }
+    final item = currentItem;
+    final bvid = item?.bvid;
+    if (item == null || bvid == null || bvid.isEmpty) {
+      SmartDialog.showToast('无法获取视频信息');
+      return;
+    }
+    final meta = _ensureMetaForItem(item);
+    final aid = item.aid ?? IdUtils.bv2av(bvid);
+
+    laterLoading.value = true;
+    try {
+      final newVal = !meta.hasLater;
+      final res = await (newVal
+          ? UserHttp.toViewLater(bvid: bvid)
+          : UserHttp.toViewDel(aids: aid));
+      if (_disposed) return;
+      if (res.isSuccess) {
+        meta.hasLater = newVal;
+        meta.touchStats();
+        _syncCurrentGlobals(meta);
+      }
+    } catch (e) {
+      SmartDialog.showToast(e.toString());
+    } finally {
+      if (!_disposed) laterLoading.value = false;
+    }
+  }
+
+  /// 长按收藏按钮：复用项目已有的收藏夹选择面板（FavMixin + FavPanel）。
+  void openFavFolderPanel(BuildContext context, FeedVideoMeta meta) {
+    if (faving.value) return;
+    if (!isLogin) {
+      SmartDialog.showToast('请先登录');
+      return;
+    }
+    final item = currentItem;
+    final bvid = item?.bvid;
+    if (item == null || bvid == null || bvid.isEmpty || bvid != meta.bvid) {
+      SmartDialog.showToast('无法获取视频信息');
+      return;
+    }
+    final aid = item.aid ?? IdUtils.bv2av(bvid);
+    final adapter = _favAdapter ??= FeedFavAdapter(
+      onFavChanged: _onFavPanelChanged,
+      onRequestingChanged: (requesting) {
+        if (!_disposed) faving.value = requesting;
+      },
+    );
+    _favPanelMeta = meta;
+    adapter.prepare(aid: aid, faved: meta.faved);
+    PageUtils.showFavBottomSheet(context: context, ctr: adapter);
+  }
+
+  void _onFavPanelChanged(bool faved, int countDelta) {
+    final meta = _favPanelMeta;
+    if (_disposed || meta == null) return;
+    if (!identical(_metaCache[meta.bvid], meta)) return;
+    meta.faved = faved;
+    meta.favCount += countDelta;
+    if (meta.favCount < 0) meta.favCount = 0;
+    meta.touchStats();
+    _syncCurrentGlobals(meta);
+  }
+
   Future<int?> _ensureDefaultFavFolder() async {
     if (_defaultFavFolderId != null) return _defaultFavFolderId;
     final mid = Accounts.main.mid;
@@ -1902,6 +2209,8 @@ class VerticalFeedController extends GetxController
         } catch (e) {
           legacyError = e;
         }
+        // player.setPlaybackSpeed 可能按全局弹幕时长重写 option，这里恢复竖屏局部设置
+        applyLocalDanmakuOption();
         _logSpeed(
           'done',
           speed,
@@ -2145,4 +2454,11 @@ class VerticalFeedController extends GetxController
     await pool.play();
     _syncAudioPlayback();
   }
+}
+
+class _FeedLocalSubtitle {
+  const _FeedLocalSubtitle({required this.data, required this.name});
+
+  final ({bool isData, String id}) data;
+  final String name;
 }

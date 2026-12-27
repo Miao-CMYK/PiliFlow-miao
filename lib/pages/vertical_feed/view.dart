@@ -9,27 +9,37 @@ import 'package:PiliPlus/grpc/bilibili/main/community/reply/v1.pb.dart'
     show Mode, ReplyInfo;
 import 'package:PiliPlus/grpc/reply.dart';
 import 'package:PiliPlus/common/widgets/progress_bar/audio_video_progress_bar.dart';
+import 'package:PiliPlus/common/widgets/reorder_mixin.dart';
 import 'package:PiliPlus/common/widgets/route_aware_mixin.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models_new/video/video_shot/data.dart';
 import 'package:PiliPlus/models/common/image_type.dart';
+import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/home/rcmd/result.dart';
 import 'package:PiliPlus/pages/danmaku/view.dart';
 import 'package:PiliPlus/pages/vertical_feed/controller.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_menu.dart';
 import 'package:PiliPlus/pages/vertical_feed/feed_meta.dart';
+import 'package:PiliPlus/pages/vertical_feed/feed_sheets.dart';
+import 'package:PiliPlus/pages/video/note/view.dart';
 import 'package:PiliPlus/pages/video/reply/widgets/reply_item_grpc.dart';
 import 'package:PiliPlus/pages/video/reply_reply/view.dart';
-import 'package:PiliPlus/utils/share_utils.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:PiliPlus/pages/video/reply_new/view.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
+import 'package:PiliPlus/services/shutdown_timer_service.dart'
+    show shutdownTimerService, ShutdownPanel;
+import 'package:PiliPlus/utils/id_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:PiliPlus/pages/video/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/view/view.dart'
     show buildSeekPreviewWidget;
+import 'package:file_picker/file_picker.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -630,20 +640,59 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
     );
   }
 
+  void _toggleImmersive() {
+    controller.immersive.value = !controller.immersive.value;
+  }
+
+  Widget _buildClearScreenButton(bool immersive) {
+    return Material(
+      color: Colors.white.withValues(alpha: 0.18),
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: _toggleImmersive,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 8,
+          ),
+          child: Icon(
+            immersive
+                ? Icons.visibility_outlined
+                : Icons.visibility_off_outlined,
+            color: Colors.white,
+            size: 22,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPersistentDanmakuBar(double progressBottom) {
-    return Positioned(
-      left: 12,
-      right: 12,
-      bottom: progressBottom,
-      child: Obx(() {
-        if (controller.immersive.value ||
-            controller.panelOpen.value ||
-            controller.upSheetOpen.value ||
-            _replyPanelOpen.value) {
-          return const SizedBox.shrink();
-        }
-        final danmakuOn = controller.player.enableShowDanmaku.value;
-        return SizedBox(
+    return Obx(() {
+      if (controller.panelOpen.value ||
+          controller.upSheetOpen.value ||
+          _replyPanelOpen.value) {
+        return const SizedBox.shrink();
+      }
+      // 沉浸/清屏态：底部栏隐藏，仅保留清屏按钮用于恢复显示。
+      if (controller.immersive.value) {
+        return Positioned(
+          left: 12,
+          right: 12,
+          bottom: progressBottom + _feedProgressBarHeight + 2,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [_buildClearScreenButton(true)],
+          ),
+        );
+      }
+      final danmakuOn = controller.player.enableShowDanmaku.value;
+      return Positioned(
+        left: 12,
+        right: 12,
+        bottom: progressBottom,
+        child: SizedBox(
           height: _persistentDanmakuBarHeight,
           child: Row(
             children: [
@@ -700,6 +749,8 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
                 ),
               ),
               const SizedBox(width: 6),
+              _buildClearScreenButton(false),
+              const SizedBox(width: 6),
               Material(
                 color: Colors.transparent,
                 child: InkWell(
@@ -723,9 +774,9 @@ class _VerticalFeedPageState extends State<VerticalFeedPage>
               ),
             ],
           ),
-        );
-      }),
-    );
+        ),
+      );
+    });
   }
 
   Widget _loadingOrError() {
@@ -783,6 +834,7 @@ class _VideoPageState extends State<_VideoPage> {
   Worker? _indexWorker;
   Worker? _settingsWorker;
   Worker? _upSheetWorker;
+  Worker? _immersiveWorker;
 
   double? _previousSpeed;
   double _boostSpeed = 3.0;
@@ -834,6 +886,13 @@ class _VideoPageState extends State<_VideoPage> {
 
     _upSheetWorker = ever(controller.upSheetOpen, (_) {
       if (mounted) setState(() {});
+    });
+
+    // 底部栏“一键清屏”通过 controller.immersive 切换，这里同步到本页布局状态。
+    _immersiveWorker = ever(controller.immersive, (value) {
+      if (!mounted || controller.currentIndex.value != widget.index) return;
+      if (_immersive == value) return;
+      setState(() => _immersive = value);
     });
 
     _indexWorker = ever(controller.currentIndex, (index) {
@@ -893,20 +952,67 @@ class _VideoPageState extends State<_VideoPage> {
   }
 
   Future<void> _handleDoubleTap() async {
-    await controller.togglePlayPause();
+    await controller.toggleLike();
   }
 
-  Future<void> _shareVideo() async {
+  /// 给竖屏画面挂载局部字幕样式（SubtitleView 配置来自竖屏控制器，不读全局）。
+  Widget _withSubtitle(VideoController videoController, Widget video) {
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        video,
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Obx(
+              () => SubtitleView(
+                controller: videoController,
+                configuration: controller.subtitleConfig.value,
+                enableDragSubtitle: false,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickLocalSubtitle() async {
+    try {
+      final result = await FilePicker.pickFile(
+        type: .custom,
+        allowedExtensions: SubtitleUtils.exts,
+      );
+      if (!mounted || result == null) return;
+      final file = result.xFile;
+      _closePanel();
+      await controller.loadLocalSubtitle(
+        path: file.path,
+        fileName: file.name,
+      );
+    } catch (e) {
+      SmartDialog.showToast('加载失败: $e');
+    }
+  }
+
+  void _openNoteList() {
     final item = controller.currentItem;
     final bvid = item?.bvid;
-
-    if (bvid == null || bvid.isEmpty) {
-      SmartDialog.showToast('无法获取视频链接');
+    final aid = item?.aid ??
+        (bvid != null && bvid.isNotEmpty ? IdUtils.bv2av(bvid) : null);
+    if (aid == null) {
+      SmartDialog.showToast('无法获取视频信息');
       return;
     }
-
-    await ShareUtils.shareText(
-      '${item?.title ?? '哔哩哔哩视频'}\nhttps://www.bilibili.com/video/$bvid',
+    _closePanel();
+    PageUtils.showVideoBottomSheet(
+      context,
+      child: NoteListPage(
+        oid: aid,
+        heroTag: 'vertical_feed_note_${bvid ?? aid}',
+        enableSlide: false,
+        isStein: false,
+        title: item?.title,
+      ),
     );
   }
 
@@ -1071,6 +1177,209 @@ class _VideoPageState extends State<_VideoPage> {
     }
   }
 
+  Widget _buildFeedMenuItem({
+    required VerticalFeedMenuItem item,
+    required ColorScheme scheme,
+    required Color onPanel,
+    required VideoQuality currentQa,
+    required bool disliked,
+    required String? subtitleName,
+  }) {
+    final trailing = Icon(
+      Icons.chevron_right,
+      color: onPanel.withValues(alpha: 0.45),
+      size: 20,
+    );
+    switch (item) {
+      case VerticalFeedMenuItem.danmakuSettings:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            CustomIcons.dm_settings,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          trailing: trailing,
+          onTap: () => unawaited(
+            showFeedDanmakuSettings(context, controller),
+          ),
+        );
+      case VerticalFeedMenuItem.quality:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            Icons.play_circle_outline,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          subtitle: Text(
+            '当前画质 ${currentQa.desc}',
+            style: TextStyle(
+              color: onPanel.withValues(alpha: 0.65),
+              fontSize: 12,
+            ),
+          ),
+          trailing: trailing,
+          onTap: () {
+            _closePanel();
+            unawaited(showFeedQualitySheet(context, controller));
+          },
+        );
+      case VerticalFeedMenuItem.subtitleSettings:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            Icons.subtitles_outlined,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          trailing: trailing,
+          onTap: () => unawaited(
+            showFeedSubtitleSettings(context, controller),
+          ),
+        );
+      case VerticalFeedMenuItem.loadSubtitle:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            Icons.file_open_outlined,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          subtitle: subtitleName == null
+              ? null
+              : Text(
+                  '已加载：$subtitleName',
+                  style: TextStyle(
+                    color: onPanel.withValues(alpha: 0.65),
+                    fontSize: 12,
+                  ),
+                ),
+          trailing: trailing,
+          onTap: () => unawaited(_pickLocalSubtitle()),
+        );
+      case VerticalFeedMenuItem.offlineCache:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            CustomIcons.download,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          trailing: trailing,
+          onTap: () {
+            _closePanel();
+            unawaited(showFeedDownloadSheet(context, controller));
+          },
+        );
+      case VerticalFeedMenuItem.note:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            Icons.note_alt_outlined,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          trailing: trailing,
+          onTap: _openNoteList,
+        );
+      case VerticalFeedMenuItem.sleepTimer:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            Icons.hourglass_top_outlined,
+            color: onPanel,
+            size: 20,
+          ),
+          title: Text(
+            item.label,
+            style: TextStyle(color: onPanel, fontSize: 14),
+          ),
+          subtitle: shutdownTimerService.isActive
+              ? ShutdownPanel(
+                  buildCountdownText: (text) => Text(
+                    text == null ? '已结束' : '剩余 $text',
+                    style: TextStyle(
+                      color: onPanel.withValues(alpha: 0.65),
+                      fontSize: 12,
+                    ),
+                  ),
+                  builder: (context, countdown, onCountdown, setState) =>
+                      countdown,
+                )
+              : null,
+          trailing: trailing,
+          onTap: () {
+            _closePanel();
+            shutdownTimerService.showScheduleExitDialog(context);
+          },
+        );
+      case VerticalFeedMenuItem.dislike:
+        return ListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            disliked
+                ? FontAwesomeIcons.solidThumbsDown
+                : FontAwesomeIcons.thumbsDown,
+            color: disliked ? scheme.primary : onPanel,
+            size: 20,
+          ),
+          title: Text(
+            disliked ? '已点踩' : item.label,
+            style: TextStyle(
+              color: disliked ? scheme.primary : onPanel,
+              fontSize: 14,
+            ),
+          ),
+          onTap: () => controller.toggleDislike(),
+        );
+    }
+  }
+
+  Future<void> _showMenuOrderSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) => _FeedMenuOrderSheet(controller: controller),
+    );
+  }
+
   Widget _buildSettingsPanel(ColorScheme scheme) {
     final isDark = scheme.brightness == Brightness.dark;
     final panelBg = isDark ? const Color(0xFF1C1C1E) : scheme.surface;
@@ -1092,12 +1401,23 @@ class _VideoPageState extends State<_VideoPage> {
         child: Obx(() {
           final speed = controller.playbackSpeed;
           final mode = controller.playMode.value;
+          final meta = controller.currentMeta;
+          final _ = meta?.statsVersion.value;
+          final currentQa = VideoQuality.fromCode(
+            meta?.qn ?? Pref.defaultVideoQa,
+          );
+          final disliked = meta?.disliked ?? false;
+          final subtitleName = controller.localSubtitleName(meta?.bvid);
 
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 GestureDetector(
                   onTap: _closePanel,
                   child: Container(
@@ -1110,12 +1430,32 @@ class _VideoPageState extends State<_VideoPage> {
                     ),
                   ),
                 ),
-                Text(
-                  '播放设置',
-                  style: TextStyle(
-                    color: onPanel,
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
+                SizedBox(
+                  width: double.infinity,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Text(
+                        '播放设置',
+                        style: TextStyle(
+                          color: onPanel,
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        child: TextButton.icon(
+                          onPressed: _showMenuOrderSheet,
+                          icon: const Icon(Icons.swap_vert, size: 18),
+                          label: const Text('菜单排序'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -1213,9 +1553,24 @@ class _VideoPageState extends State<_VideoPage> {
                     );
                   }).toList(),
                 ),
-
+                const SizedBox(height: 12),
+                Divider(
+                  height: 1,
+                  color: onPanel.withValues(alpha: 0.12),
+                ),
+                const SizedBox(height: 4),
+                for (final item in controller.menuOrder.value)
+                  _buildFeedMenuItem(
+                    item: item,
+                    scheme: scheme,
+                    onPanel: onPanel,
+                    currentQa: currentQa,
+                    disliked: disliked,
+                    subtitleName: subtitleName,
+                  ),
               ],
             ),
+          ),
           );
         }),
       ),
@@ -1325,16 +1680,6 @@ class _VideoPageState extends State<_VideoPage> {
       return '${v.toStringAsFixed(v >= 10 ? 0 : 1)}万粉丝';
     }
     return '$n粉丝';
-  }
-
-  void _toggleImmersive() {
-    if (_panel != 0) {
-      _closePanel();
-      return;
-    }
-    final value = !_immersive;
-    setState(() => _immersive = value);
-    controller.immersive.value = value;
   }
 
   void _requestNativeSeekPreview(int seconds) {
@@ -1453,6 +1798,7 @@ class _VideoPageState extends State<_VideoPage> {
     _indexWorker?.dispose();
     _settingsWorker?.dispose();
     _upSheetWorker?.dispose();
+    _immersiveWorker?.dispose();
 
     if (_speedBoostActive) {
       final speed = _previousSpeed ?? 1.0;
@@ -1597,8 +1943,7 @@ class _VideoPageState extends State<_VideoPage> {
                     _lastTapGlobalY = details.globalPosition.dy;
                   },
                   onTap: () {
-                    // 底部进度条区域不切换沉浸模式，避免点击进度条时
-                    // 触发整屏手势并重建正在交互的原生 ProgressBar。
+                    // 底部进度条区域不响应整屏点击，避免与进度条交互冲突。
                     final screenHeight = MediaQuery.sizeOf(context).height;
                     final bottomInset = MediaQuery.paddingOf(context).bottom;
                     final progressBottom =
@@ -1607,7 +1952,7 @@ class _VideoPageState extends State<_VideoPage> {
                         screenHeight - progressBottom - 56) {
                       return;
                     }
-                    _toggleImmersive();
+                    unawaited(controller.togglePlayPause());
                   },
                   onDoubleTap: _handleDoubleTap,
                   onHorizontalDragStart: (details) {
@@ -1664,22 +2009,28 @@ class _VideoPageState extends State<_VideoPage> {
                           fittedVideo = Center(
                             child: AspectRatio(
                               aspectRatio: vw / vh,
-                              child: Video(
-                                controller: videoController,
-                                controls: NoVideoControls,
-                                fit: BoxFit.contain,
-                                pauseUponEnteringBackgroundMode: false,
+                              child: _withSubtitle(
+                                videoController,
+                                Video(
+                                  controller: videoController,
+                                  controls: NoVideoControls,
+                                  fit: BoxFit.contain,
+                                  pauseUponEnteringBackgroundMode: false,
+                                ),
                               ),
                             ),
                           );
                         } else {
-                          final video = Video(
-                            controller: videoController,
-                            controls: NoVideoControls,
-                            fit: videoLandscape
-                                ? BoxFit.contain
-                                : BoxFit.cover,
-                            pauseUponEnteringBackgroundMode: false,
+                          final video = _withSubtitle(
+                            videoController,
+                            Video(
+                              controller: videoController,
+                              controls: NoVideoControls,
+                              fit: videoLandscape
+                                  ? BoxFit.contain
+                                  : BoxFit.cover,
+                              pauseUponEnteringBackgroundMode: false,
+                            ),
                           );
 
                           // 横屏视频用 AspectRatio 只占自己的画面带，
@@ -1750,23 +2101,12 @@ class _VideoPageState extends State<_VideoPage> {
                                 opacity: controller.player
                                             .enableShowDanmaku
                                             .value
-                                        ? controller.player.danmakuOpacity.value
+                                        ? controller.danmakuOpacity.value
                                         : 0,
                                 duration: const Duration(milliseconds: 100),
-                                child: PlDanmaku(
+                                child: _FeedDanmakuView(
+                                  controller: controller,
                                   cid: cid,
-                                  playerController: controller.player,
-                                  isPipMode: false,
-                                  isFullScreen: false,
-                                  isFileSource: false,
-                                  positionStream:
-                                      controller.playerPool.positionStream,
-                                  playingStream:
-                                      controller.playerPool.playingStream,
-                                  currentPosition: () =>
-                                      controller.playerPool.activePosition,
-                                  currentPlaying: () =>
-                                      controller.playerPool.isPlaying.value,
                                 ),
                               ),
                             ),
@@ -2049,15 +2389,23 @@ class _VideoPageState extends State<_VideoPage> {
                                   _meta.favCount,
                                 ),
                                 onTap: controller.toggleFav,
+                                onLongPress: () => controller
+                                    .openFavFolderPanel(context, _meta),
                               ),
                               SizedBox(height: compact ? 10 : 17),
-                              _FeedIconButton(
-                                icon: FontAwesomeIcons.shareFromSquare,
-                                activeColor: primary,
-                                label: controller.formatCount(
-                                  _meta.shareCount,
+                              Tooltip(
+                                message: _meta.hasLater
+                                    ? '取消稍后再看'
+                                    : '稍后再看',
+                                child: _FeedIconButton(
+                                  icon: _meta.hasLater
+                                      ? FontAwesomeIcons.solidClock
+                                      : FontAwesomeIcons.clock,
+                                  active: _meta.hasLater,
+                                  loading: controller.laterLoading.value,
+                                  activeColor: primary,
+                                  onTap: controller.toggleLater,
                                 ),
-                                onTap: _shareVideo,
                               ),
                             ],
                           );
@@ -3013,6 +3361,7 @@ class _FeedIconButton extends StatelessWidget {
   const _FeedIconButton({
     required this.icon,
     required this.onTap,
+    this.onLongPress,
     this.active = false,
     this.loading = false,
     this.label,
@@ -3022,6 +3371,7 @@ class _FeedIconButton extends StatelessWidget {
 
   final IconData icon;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
   final bool active;
   final bool loading;
   final String? label;
@@ -3038,6 +3388,7 @@ class _FeedIconButton extends StatelessWidget {
       color: Colors.transparent,
       child: InkResponse(
         onTap: loading ? null : onTap,
+        onLongPress: loading ? null : onLongPress,
         radius: 28,
         child: SizedBox(
           width: 52,
@@ -3515,6 +3866,175 @@ class _FeedProgressLoadingBarState extends State<_FeedProgressLoadingBar>
               );
             },
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 竖屏弹幕视图：复用 PlDanmaku 加载/渲染，但在创建后把竖屏局部弹幕选项
+/// 应用到当前弹幕控制器实例，避免使用全局 DanmakuOptions。
+class _FeedDanmakuView extends StatefulWidget {
+  const _FeedDanmakuView({
+    required this.controller,
+    required this.cid,
+  });
+
+  final VerticalFeedController controller;
+  final int cid;
+
+  @override
+  State<_FeedDanmakuView> createState() => _FeedDanmakuViewState();
+}
+
+class _FeedDanmakuViewState extends State<_FeedDanmakuView> {
+  @override
+  void initState() {
+    super.initState();
+    _applyLocalOption();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FeedDanmakuView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cid != widget.cid ||
+        oldWidget.controller != widget.controller) {
+      _applyLocalOption();
+    }
+  }
+
+  void _applyLocalOption() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.controller.applyLocalDanmakuOption();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller;
+    return PlDanmaku(
+      cid: widget.cid,
+      playerController: controller.player,
+      isPipMode: false,
+      isFullScreen: false,
+      isFileSource: false,
+      positionStream: controller.playerPool.positionStream,
+      playingStream: controller.playerPool.playingStream,
+      currentPosition: () => controller.playerPool.activePosition,
+      currentPlaying: () => controller.playerPool.isPlaying.value,
+    );
+  }
+}
+
+/// 竖屏 Feed 菜单排序面板：交互方式与项目现有排序页一致（长按拖动 + 重置/保存）。
+class _FeedMenuOrderSheet extends StatefulWidget {
+  const _FeedMenuOrderSheet({required this.controller});
+
+  final VerticalFeedController controller;
+
+  @override
+  State<_FeedMenuOrderSheet> createState() => _FeedMenuOrderSheetState();
+}
+
+class _FeedMenuOrderSheetState extends State<_FeedMenuOrderSheet>
+    with ReorderMixin {
+  late List<VerticalFeedMenuItem> _order =
+      List<VerticalFeedMenuItem>.of(widget.controller.menuOrder.value);
+
+  void _onReorderItem(int oldIndex, int newIndex) {
+    setState(() {
+      _order.insert(newIndex, _order.removeAt(oldIndex));
+    });
+  }
+
+  void _onReset() {
+    setState(() {
+      _order = List<VerticalFeedMenuItem>.of(defaultVerticalFeedMenuOrder);
+    });
+  }
+
+  void _onSave() {
+    widget.controller.updateMenuOrder(_order);
+    SmartDialog.showToast('菜单排序已保存');
+    Navigator.of(context).pop();
+  }
+
+  IconData _iconFor(VerticalFeedMenuItem item) => switch (item) {
+    VerticalFeedMenuItem.danmakuSettings => CustomIcons.dm_settings,
+    VerticalFeedMenuItem.quality => Icons.play_circle_outline,
+    VerticalFeedMenuItem.subtitleSettings => Icons.subtitles_outlined,
+    VerticalFeedMenuItem.loadSubtitle => Icons.file_open_outlined,
+    VerticalFeedMenuItem.offlineCache => CustomIcons.download,
+    VerticalFeedMenuItem.note => Icons.note_alt_outlined,
+    VerticalFeedMenuItem.sleepTimer => Icons.hourglass_top_outlined,
+    VerticalFeedMenuItem.dislike => FontAwesomeIcons.thumbsDown,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = ColorScheme.of(context);
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.72,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 0),
+              child: Row(
+                children: [
+                  const Text(
+                    '菜单排序',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: _onReset,
+                    child: const Text('重置'),
+                  ),
+                  TextButton(
+                    onPressed: _onSave,
+                    child: const Text('保存'),
+                  ),
+                ],
+              ),
+            ),
+            Flexible(
+              child: ReorderableListView(
+                onReorderItem: _onReorderItem,
+                proxyDecorator: proxyDecorator,
+                padding: const EdgeInsets.only(bottom: 16),
+                footer: Padding(
+                  padding: const EdgeInsets.only(right: 16, top: 4),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      '*长按拖动排序',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.outline,
+                      ),
+                    ),
+                  ),
+                ),
+                children: [
+                  for (final item in _order)
+                    ListTile(
+                      key: ValueKey(item.key),
+                      dense: true,
+                      leading: Icon(_iconFor(item), size: 20),
+                      title: Text(item.label),
+                      trailing: const Icon(Icons.drag_indicator_rounded),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

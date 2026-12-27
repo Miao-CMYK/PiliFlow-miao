@@ -508,6 +508,11 @@ class VerticalFeedPlayerPool {
         await slot.player.pause();
       } catch (_) {}
       try {
+        // 槽位会被不同视频复用，重置时清掉上一条视频的字幕轨道，
+        // 由竖屏控制器在激活后按需重新加载当前视频的本地字幕。
+        await slot.player.setSubtitleTrack(SubtitleTrack.no());
+      } catch (_) {}
+      try {
         await slot.player.stop();
       } catch (_) {}
     } finally {

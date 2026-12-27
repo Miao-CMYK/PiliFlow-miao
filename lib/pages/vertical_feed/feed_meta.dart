@@ -1,3 +1,4 @@
+import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:get/get.dart';
 
 /// 竖屏条目的独立元数据缓存。
@@ -34,6 +35,13 @@ class FeedVideoMeta {
   bool coined = false;
   bool faved = false;
   bool followed = false;
+  bool hasLater = false;
+
+  /// 当前视频单独选择的画质 qn；为空时沿用全局默认 Pref.defaultVideoQa。
+  int? qn;
+
+  /// 当前视频取流响应返回的可选画质列表。
+  List<FormatItem>? supportFormats;
 
   bool introLoaded = false;
   bool relationLoaded = false;

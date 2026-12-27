@@ -259,6 +259,7 @@ abstract final class SettingBoxKey {
       liveCdnUrl = 'liveCdnUrl',
       saveReply = 'saveReply',
       appFont = 'appFont',
+      verticalFeedMenuOrder = 'verticalFeedMenuOrder',
       foldDepth = 'foldDepth';
 }
 
