@@ -289,6 +289,14 @@ class VerticalFeedPlayerPool {
     }
   }
 
+  double _rateOf(Player? player) {
+    try {
+      return player?.state.rate ?? 1.0;
+    } catch (_) {
+      return 1.0;
+    }
+  }
+
   String get perfSummary {
     var active = 0;
     var ready = 0;
@@ -1089,10 +1097,42 @@ class VerticalFeedPlayerPool {
     } catch (_) {}
   }
 
-  Future<void> setSpeed(double speed) async {
+  Future<bool> setSpeed(double speed) async {
+    final player = activePlayer;
+    final bvid = activeBvid.value;
+    if (_disposed || player == null) {
+      perf?.noteSpeed(
+        stage: 'pool',
+        target: speed,
+        bvid: bvid ?? '',
+        activePlayer: false,
+        poolRate: _rateOf(player),
+        error: _disposed ? 'pool_disposed' : 'no_active_player',
+      );
+      return false;
+    }
+    final before = _rateOf(player);
     try {
-      await activePlayer?.setRate(speed);
-    } catch (_) {}
+      await player.setRate(speed);
+      perf?.noteSpeed(
+        stage: 'pool',
+        target: speed,
+        bvid: bvid ?? '',
+        activePlayer: true,
+        poolRate: _rateOf(player),
+      );
+      return true;
+    } catch (e) {
+      perf?.noteSpeed(
+        stage: 'pool',
+        target: speed,
+        bvid: bvid ?? '',
+        activePlayer: true,
+        poolRate: _rateOf(player),
+        error: 'before=${before.toStringAsFixed(2)} $e',
+      );
+      return false;
+    }
   }
 
   Future<void> evictExcept(Set<String> keepBvids) async {

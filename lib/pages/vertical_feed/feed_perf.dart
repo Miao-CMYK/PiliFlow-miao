@@ -106,6 +106,48 @@ class VerticalFeedPerf {
     _log('network_policy $label');
   }
 
+  /// 记录倍速请求/实际 rate。只输出事件，不做逐帧采样。
+  void noteSpeed({
+    required String stage,
+    required double target,
+    String? bvid,
+    bool? activePlayer,
+    bool? legacyPlayer,
+    double? poolRate,
+    double? legacyRate,
+    String? source,
+    Object? error,
+  }) {
+    if (!_enabled) return;
+    final buffer = StringBuffer(
+      'speed stage=$stage target=${target.toStringAsFixed(2)}',
+    );
+    if (bvid != null) {
+      buffer.write(' bvid=${bvid.isEmpty ? '-' : bvid}');
+    }
+    if (source != null) {
+      buffer.write(' source=$source');
+    }
+    if (activePlayer != null) {
+      buffer.write(' active_player=$activePlayer');
+    }
+    if (legacyPlayer != null) {
+      buffer.write(' legacy_player=$legacyPlayer');
+      buffer.write(
+        ' legacy_rate=${legacyRate == null ? '-' : legacyRate.toStringAsFixed(2)}',
+      );
+    } else if (legacyRate != null) {
+      buffer.write(' legacy_rate=${legacyRate.toStringAsFixed(2)}');
+    }
+    if (poolRate != null) {
+      buffer.write(' pool_rate=${poolRate.toStringAsFixed(2)}');
+    }
+    if (error != null) {
+      buffer.write(' error=$error');
+    }
+    _log(buffer.toString());
+  }
+
   void noteLowMemory() {
     _lowMemory = true;
     _log('memory_pressure low_memory_mode=true');

@@ -161,11 +161,19 @@ class VerticalFeedController extends GetxController
   late final VerticalFeedPerf perf;
   late final VerticalFeedPrefetchPolicy prefetchPolicy;
 
+  /// 竖屏自己记住的目标倍速；为空时沿用普通播放器/设置里的初始速度。
+  final Rxn<double> _targetPlaybackSpeed = Rxn<double>();
+
+  /// 竖屏设置面板与切页恢复读取的目标倍速。
+  double get playbackSpeed =>
+      _targetPlaybackSpeed.value ?? player.playbackSpeed;
+
   VideoController? get videoController => playerPool.activeVideoController;
 
   int _freshIdx = 0;
   int _loadToken = 0;
   Future<void> _speedQueue = Future<void>.value();
+  Timer? _speedVerifyTimer;
   int _swipeHintIndex = -1;
   int? _pendingPageIndex;
   bool _disposed = false;
@@ -1043,11 +1051,26 @@ class VerticalFeedController extends GetxController
         return;
       }
 
-      // 详情页/设置里选过的速度要落到竖屏播放池，否则新激活的播放器会回到 1.0×，
-      // 长按倍速前的基准速度也会和界面显示不一致。
-      final currentSpeed = player.playbackSpeed;
+      // 竖屏内调整过倍速时以竖屏目标为准，避免普通播放器的旧状态把新页覆盖回
+      // 1.0×；尚未在竖屏内调整过时，首次进入沿用详情页/设置里的速度。
+      final currentSpeed = playbackSpeed;
       if (currentSpeed > 0) {
-        await playerPool.setSpeed(currentSpeed);
+        final speedSource =
+            _targetPlaybackSpeed.value == null ? 'shared' : 'vertical';
+        _logSpeed(
+          'activate_request',
+          currentSpeed,
+          bvid: bvid,
+          source: speedSource,
+        );
+        final speedOk = await playerPool.setSpeed(currentSpeed);
+        _logSpeed(
+          'activate_done',
+          currentSpeed,
+          bvid: bvid,
+          source: speedSource,
+          error: speedOk ? null : 'activate_set_rate_failed',
+        );
       }
       if (_disposed || token != _loadToken) return;
 
@@ -1834,24 +1857,95 @@ class VerticalFeedController extends GetxController
     await playerPool.seek(d);
   }
 
+  double? _legacyPlayerRate() {
+    try {
+      return player.videoPlayerController?.state.rate;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _logSpeed(
+    String stage,
+    double target, {
+    String? bvid,
+    String? source,
+    Object? error,
+  }) {
+    if (!Pref.enableLog) return;
+    perf.noteSpeed(
+      stage: stage,
+      target: target,
+      bvid: bvid ?? playerPool.activeBvid.value ?? '',
+      activePlayer: playerPool.activePlayer != null,
+      legacyPlayer: player.videoPlayerController != null,
+      poolRate: playerPool.activeRate,
+      legacyRate: _legacyPlayerRate(),
+      source: source,
+      error: error,
+    );
+  }
+
   Future<void> setPlaybackSpeed(double speed) {
+    _targetPlaybackSpeed.value = speed;
+    _logSpeed('request', speed);
     // 长按开始/结束可能在同一帧内连续切换速度，串行执行避免旧的倍速
     // 任务晚到把已经恢复的速度又覆盖回去。
     final task = _speedQueue.then((_) async {
       if (_disposed) return;
       try {
-        await player.setPlaybackSpeed(speed);
-        await playerPool.setSpeed(speed);
-      } catch (_) {}
+        _logSpeed('apply', speed);
+        final poolOk = await playerPool.setSpeed(speed);
+        Object? legacyError;
+        try {
+          await player.setPlaybackSpeed(speed);
+        } catch (e) {
+          legacyError = e;
+        }
+        _logSpeed(
+          'done',
+          speed,
+          error: legacyError ?? (poolOk ? null : 'pool_set_rate_failed'),
+        );
+      } catch (e) {
+        _logSpeed('error', speed, error: e);
+      } finally {
+        if (!_disposed && Pref.enableLog) {
+          _speedVerifyTimer?.cancel();
+          _speedVerifyTimer = Timer(const Duration(milliseconds: 600), () {
+            if (_disposed) return;
+            _logSpeed('verify', playbackSpeed);
+          });
+        }
+      }
     });
     _speedQueue = task;
     return task;
+  }
+
+  /// 长按所在的视频页被销毁时恢复倍速。
+  ///
+  /// 竖屏控制器仍存活时走正常队列，把竖屏目标、播放器池和普通播放器一起恢复；
+  /// 同时直接同步普通播放器的共享倍速，作为控制器已销毁、队列任务被跳过的兜底，
+  /// 避免下一次播放继承临时长按倍速。
+  Future<void> restorePlaybackSpeed(double speed) async {
+    _targetPlaybackSpeed.value = speed;
+    try {
+      await player.setPlaybackSpeed(speed);
+    } catch (e) {
+      _logSpeed('dispose_shared_error', speed, error: e);
+    }
+    if (!_disposed) {
+      await setPlaybackSpeed(speed);
+    }
   }
 
   void disposePlayer() {
     if (_disposed) return;
     _disposed = true;
     _pendingPageIndex = null;
+    _speedVerifyTimer?.cancel();
+    _speedVerifyTimer = null;
     _onlineTimer?.cancel();
     _onlineTimer = null;
     _onlineLoadToken++;

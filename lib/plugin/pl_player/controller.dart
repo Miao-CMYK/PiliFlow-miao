@@ -1202,11 +1202,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Future<void> setPlaybackSpeed(double speed) async {
     lastPlaybackSpeed = playbackSpeed;
 
-    if (speed == _videoPlayerController?.state.rate) return;
-
-    await _videoPlayerController?.setRate(speed);
+    // 竖屏流的真实播放器在独立播放器池里，这里的单例通常没有底层 Player。
+    // 之前即使底层为空也会走到 _updatePlaybackState() 并解引用空指针，
+    // 异常被竖屏控制器吞掉，导致池倍速没有执行。这里只在实际存在 Player
+    // 时设置底层 rate/同步播放服务；没有底层 Player 时只更新共享的目标速度状态，
+    // 避免竖屏切页读取到旧的倍速。
+    final player = _videoPlayerController;
+    if (player != null && player.state.rate != speed) {
+      await player.setRate(speed);
+    }
     if (!isLive) _playbackSpeed.value = speed;
-    _updatePlaybackState();
+    if (player != null) {
+      _updatePlaybackState(position: player.state.position);
+    }
     if (danmakuController != null) {
       try {
         danmakuController?.updateOption(

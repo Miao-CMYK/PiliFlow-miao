@@ -1090,7 +1090,7 @@ class _VideoPageState extends State<_VideoPage> {
       child: SafeArea(
         top: false,
         child: Obx(() {
-          final speed = controller.player.playbackSpeed;
+          final speed = controller.playbackSpeed;
           final mode = controller.playMode.value;
 
           return Padding(
@@ -1455,7 +1455,10 @@ class _VideoPageState extends State<_VideoPage> {
     _upSheetWorker?.dispose();
 
     if (_speedBoostActive) {
-      controller.player.setPlaybackSpeed(_previousSpeed ?? 1.0);
+      final speed = _previousSpeed ?? 1.0;
+      _speedBoostActive = false;
+      _previousSpeed = null;
+      unawaited(controller.restorePlaybackSpeed(speed));
     }
 
     final replySheet = _replyReplySheet;
